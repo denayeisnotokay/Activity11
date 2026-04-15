@@ -19,13 +19,24 @@ EnvelopedSineGUIAudioProcessor::EnvelopedSineGUIAudioProcessor()
                       #endif
                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
                      #endif
-                       )
+                       ),
 #endif
+apvts(*this, nullptr, "Parameters", createParams())
 {
 }
 
 EnvelopedSineGUIAudioProcessor::~EnvelopedSineGUIAudioProcessor()
 {
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout EnvelopedSineGUIAudioProcessor::createParams()
+{
+    return
+    {
+        std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"freq", 1}, "Frequency", 60.0f, 12000.0f, 440.0f),
+        std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"gain", 2}, "Gain", 0.0f, 1.0f, 0.5f),
+        std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"mute", 3}, "Mute", false)
+    };
 }
 
 //==============================================================================
@@ -95,6 +106,9 @@ void EnvelopedSineGUIAudioProcessor::prepareToPlay (double sampleRate, int sampl
 {
     // Use this method as the place to do any pre-playback
     // initialisation that you need..
+    
+    samplingRate = sampleRate;
+    blockSize = samplesPerBlock;
 }
 
 void EnvelopedSineGUIAudioProcessor::releaseResources()
@@ -144,17 +158,52 @@ void EnvelopedSineGUIAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
     for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
         buffer.clear (i, 0, buffer.getNumSamples());
 
-    // This is the place where you'd normally do the guts of your plugin's
-    // audio processing...
-    // Make sure to reset the state if your inner loop is processing
-    // the samples and the outer loop is handling the channels.
-    // Alternatively, you can process the samples with the channels
-    // interleaved by keeping the same state.
-    for (int channel = 0; channel < totalNumInputChannels; ++channel)
-    {
-        auto* channelData = buffer.getWritePointer (channel);
+    genSineWave(buffer);
+    applyEnvRamp(buffer);
+}
 
-        // ..do something to the data...
+void EnvelopedSineGUIAudioProcessor::genSineWave(juce::AudioBuffer<float> &buffer) {
+    auto *freqParam = apvts.getRawParameterValue("freq");
+    auto *gainParam = apvts.getRawParameterValue("gain");
+    auto *muteParam = apvts.getRawParameterValue("mute");
+    
+    auto freq = freqParam->load();
+    auto gain = gainParam->load();
+    auto mute = muteParam->load();
+    
+    if (mute) {
+        gain = 0.0f;
+    }
+    
+    for (int channel = 0; channel < buffer.getNumChannels(); channel++) {
+        auto* channelData = buffer.getWritePointer(channel);
+        
+        for (int i = 0; i < blockSize; i++) {
+            channelData[i] = gain * sinf(juce::MathConstants<float>::twoPi * freq / samplingRate * i + phase);
+        }
+    }
+    
+    phase += juce::MathConstants<float>::twoPi * freq / samplingRate * blockSize;
+    while (phase >= juce::MathConstants<float>::twoPi) {
+        phase -= juce::MathConstants<float>::twoPi;
+    }
+}
+
+void EnvelopedSineGUIAudioProcessor::applyEnvRamp(juce::AudioBuffer<float> &buffer) {
+    auto startEnv = env;
+    
+    for (int channel = 0; channel < buffer.getNumChannels(); channel++) {
+        auto* channelData = buffer.getWritePointer(channel);
+        env = startEnv;
+        
+        for (int i = 0; i < blockSize; i++) {
+            channelData[i] *= env <= 0.5f ? 2 * env : 2 - 2 * env;
+            env += 1 / samplingRate;
+            
+            if (env >= 1) {
+                env -= 1;
+            }
+        }
     }
 }
 
